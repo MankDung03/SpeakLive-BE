@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { ChatService } from './chat.service.js';
 import { VocabularyModule } from './vocabulary/vocabulary.module.js';
+import { VocabularySetEntity } from './vocabulary/vocabulary-set.entity.js';
+import { WordEntity } from './vocabulary/word.entity.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -12,6 +15,21 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+    }),
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => ({
+        type: 'postgres',
+        host: configService.get<string>('DB_HOST', 'localhost'),
+        port: configService.get<number>('DB_PORT', 5432),
+        username: configService.get<string>('DB_USERNAME', 'postgres'),
+        password: configService.get<string>('DB_PASSWORD', 'postgrespassword'),
+        database: configService.get<string>('DB_NAME', 'speaklive_db'),
+        entities: [VocabularySetEntity, WordEntity],
+        autoLoadEntities: true,
+        synchronize: true, // Tự động tạo bảng & sync schema trong DB
+      }),
     }),
     VocabularyModule,
     // Distributed tracing, auto-correlated logs, request/job metrics, error

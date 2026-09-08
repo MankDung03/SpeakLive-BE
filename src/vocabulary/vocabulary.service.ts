@@ -1,6 +1,9 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import * as XLSX from 'xlsx';
-import { VocabularySet, WordItem } from './vocabulary.interface.js';
+import { VocabularySetEntity } from './vocabulary-set.entity.js';
+import { WordEntity } from './word.entity.js';
 
 export interface UploadedFileItem {
   fieldname?: string;
@@ -13,60 +16,32 @@ export interface UploadedFileItem {
 
 @Injectable()
 export class VocabularyService {
-  // Lưu trữ in-memory cho bộ từ vựng (Có thể dễ dàng chuyển sang DB như MongoDB/PostgreSQL)
-  private vocabularySets: Map<string, VocabularySet> = new Map();
+  constructor(
+    @InjectRepository(VocabularySetEntity)
+    private setRepository: Repository<VocabularySetEntity>,
+    @InjectRepository(WordEntity)
+    private wordRepository: Repository<WordEntity>,
+  ) {}
 
-  constructor() {
-    // Thêm 1 bộ từ vựng mẫu mặc định
-    const sampleId = 'sample-set-1';
-    this.vocabularySets.set(sampleId, {
-      id: sampleId,
-      title: '300 Từ vựng Tiếng Anh Giao Tiếp Thông Dụng (Mẫu)',
-      description: 'Bộ từ vựng cơ bản phục vụ giao tiếp hàng ngày',
-      totalWords: 3,
-      createdAt: new Date().toISOString(),
-      words: [
-        {
-          id: 'w-1',
-          word: 'Hello',
-          meaning: 'Xin chào',
-          pronunciation: '/həˈloʊ/',
-          example: 'Hello, nice to meet you!'
-        },
-        {
-          id: 'w-2',
-          word: 'Vocabulary',
-          meaning: 'Từ vựng',
-          pronunciation: '/vəˈkæbjəleri/',
-          example: 'Building your vocabulary takes time.'
-        },
-        {
-          id: 'w-3',
-          word: 'Practice',
-          meaning: 'Luyện tập, thực hành',
-          pronunciation: '/ˈpræktɪs/',
-          example: 'Practice makes perfect.'
-        }
-      ]
+  async getAllSets(): Promise<VocabularySetEntity[]> {
+    return this.setRepository.find({
+      order: { createdAt: 'DESC' },
     });
   }
 
-  getAllSets(): VocabularySet[] {
-    return Array.from(this.vocabularySets.values()).map(set => ({
-      ...set,
-      words: [] // Không trả về mảng words nặng khi lấy danh sách tất cả
-    }));
-  }
+  async getSetById(id: string): Promise<VocabularySetEntity> {
+    const set = await this.setRepository.findOne({
+      where: { id },
+      relations: { words: true },
+    });
 
-  getSetById(id: string): VocabularySet {
-    const set = this.vocabularySets.get(id);
     if (!set) {
       throw new NotFoundException(`Không tìm thấy bộ từ vựng với ID: ${id}`);
     }
     return set;
   }
 
-  parseAndSaveFile(file: UploadedFileItem, title?: string, description?: string): VocabularySet {
+  async parseAndSaveFile(file: UploadedFileItem, title?: string, description?: string): Promise<VocabularySetEntity> {
     if (!file || !file.buffer) {
       throw new BadRequestException('Vui lòng cung cấp file Excel/CSV hợp lệ.');
     }
@@ -76,25 +51,23 @@ export class VocabularyService {
       const sheetName = workbook.SheetNames[0];
       const sheet = workbook.Sheets[sheetName];
 
-      // Lấy dữ liệu dưới dạng mảng các dòng (mảng 2 chiều với header=1)
       const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
 
       if (!rows || rows.length === 0) {
         throw new BadRequestException('File không chứa dữ liệu hoặc sai định dạng.');
       }
 
-      // Xác định dòng header (nếu có)
       let headerRowIndex = -1;
       let colIndices = { word: 0, meaning: 1, pronunciation: 2, example: 3 };
 
-      for (let i = 0; i < Math.min(rows.length, 3); i++) {
+      for (let i = 0; i < Math.min(rows.length, 10); i++) {
+        if (!rows[i] || !Array.isArray(rows[i])) continue;
         const rowValues = rows[i].map((v: any) => String(v).trim().toLowerCase());
         const hasWordHeader = rowValues.some((v: string) => ['word', 'từ', 'tu', 'english'].includes(v));
         const hasMeaningHeader = rowValues.some((v: string) => ['meaning', 'nghĩa', 'nghia', 'vietnamese'].includes(v));
 
         if (hasWordHeader || hasMeaningHeader) {
           headerRowIndex = i;
-          // Tìm index từng cột
           rowValues.forEach((val: string, colIdx: number) => {
             if (['word', 'từ', 'tu', 'english'].includes(val)) colIndices.word = colIdx;
             if (['meaning', 'nghĩa', 'nghia', 'vietnamese'].includes(val)) colIndices.meaning = colIdx;
@@ -106,7 +79,7 @@ export class VocabularyService {
       }
 
       const startRow = headerRowIndex !== -1 ? headerRowIndex + 1 : 0;
-      const words: WordItem[] = [];
+      const wordEntities: WordEntity[] = [];
 
       for (let i = startRow; i < rows.length; i++) {
         const row = rows[i];
@@ -117,49 +90,45 @@ export class VocabularyService {
         const pronunVal = String(row[colIndices.pronunciation] || '').trim();
         const exampleVal = String(row[colIndices.example] || '').trim();
 
-        // Bỏ qua nếu cột từ hoặc nghĩa trống
         if (!wordVal || !meaningVal) continue;
 
-        // Bỏ qua nếu trùng tên header (trường hợp lặp)
         if (['word', 'từ', 'tu'].includes(wordVal.toLowerCase()) && ['meaning', 'nghĩa', 'nghia'].includes(meaningVal.toLowerCase())) {
           continue;
         }
 
-        words.push({
-          id: `w-${Date.now()}-${i}`,
+        const wordEntity = this.wordRepository.create({
           word: wordVal,
           meaning: meaningVal,
           pronunciation: pronunVal,
-          example: exampleVal
+          example: exampleVal,
         });
+        wordEntities.push(wordEntity);
       }
 
-      if (words.length === 0) {
+      if (wordEntities.length === 0) {
         throw new BadRequestException('Không tìm thấy từ vựng hợp lệ trong file. Vui lòng kiểm tra định dạng cột.');
       }
 
-      const setId = `set-${Date.now()}`;
-      const newSet: VocabularySet = {
-        id: setId,
+      const setEntity = this.setRepository.create({
         title: title || file.originalname.replace(/\.[^/.]+$/, '') || 'Bộ từ vựng mới',
         description: description || `Được tải lên từ file ${file.originalname}`,
-        totalWords: words.length,
-        createdAt: new Date().toISOString(),
-        words
-      };
+        totalWords: wordEntities.length,
+        words: wordEntities,
+      });
 
-      this.vocabularySets.set(setId, newSet);
-      return newSet;
+      return await this.setRepository.save(setEntity);
     } catch (err: any) {
       if (err instanceof BadRequestException) throw err;
       throw new BadRequestException(`Lỗi khi đọc file Excel/CSV: ${err.message}`);
     }
   }
 
-  deleteSet(id: string): boolean {
-    if (!this.vocabularySets.has(id)) {
+  async deleteSet(id: string): Promise<boolean> {
+    const set = await this.setRepository.findOne({ where: { id } });
+    if (!set) {
       throw new NotFoundException(`Không tìm thấy bộ từ vựng với ID: ${id}`);
     }
-    return this.vocabularySets.delete(id);
+    await this.setRepository.remove(set);
+    return true;
   }
 }

@@ -10,48 +10,41 @@ import {
   BadRequestException
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { VocabularyService } from './vocabulary.service.js';
-
-interface MulterFile {
-  fieldname: string;
-  originalname: string;
-  encoding: string;
-  mimetype: string;
-  size: number;
-  buffer: Buffer;
-}
+import { VocabularyService, UploadedFileItem } from './vocabulary.service.js';
 
 @Controller('vocabulary')
 export class VocabularyController {
   constructor(private readonly vocabularyService: VocabularyService) {}
 
   @Get('sets')
-  getAllSets() {
+  async getAllSets() {
+    const sets = await this.vocabularyService.getAllSets();
     return {
       success: true,
-      data: this.vocabularyService.getAllSets()
+      data: sets
     };
   }
 
   @Get('sets/:id')
-  getSetById(@Param('id') id: string) {
+  async getSetById(@Param('id') id: string) {
+    const set = await this.vocabularyService.getSetById(id);
     return {
       success: true,
-      data: this.vocabularyService.getSetById(id)
+      data: set
     };
   }
 
   @Post('upload')
   @UseInterceptors(FileInterceptor('file'))
-  uploadFile(
-    @UploadedFile() file: MulterFile,
+  async uploadFile(
+    @UploadedFile() file: any,
     @Body('title') title?: string,
     @Body('description') description?: string
   ) {
     if (!file) {
       throw new BadRequestException('Vui lòng chọn file để upload.');
     }
-    const result = this.vocabularyService.parseAndSaveFile(file, title, description);
+    const result = await this.vocabularyService.parseAndSaveFile(file, title, description);
     return {
       success: true,
       message: 'Tải lên bộ từ vựng thành công!',
@@ -60,8 +53,8 @@ export class VocabularyController {
   }
 
   @Delete('sets/:id')
-  deleteSet(@Param('id') id: string) {
-    this.vocabularyService.deleteSet(id);
+  async deleteSet(@Param('id') id: string) {
+    await this.vocabularyService.deleteSet(id);
     return {
       success: true,
       message: 'Đã xóa bộ từ vựng thành công.'
