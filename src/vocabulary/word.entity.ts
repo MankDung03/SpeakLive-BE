@@ -18,6 +18,9 @@ export class WordEntity {
   @Column({ type: 'text', nullable: true })
   example: string;
 
+  @Column({ nullable: true })
+  type: string;
+
   @ManyToOne('VocabularySetEntity', (set: any) => set.words, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'set_id' })
   vocabularySet: VocabularySetEntity;
