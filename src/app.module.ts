@@ -9,6 +9,9 @@ import { VocabularyModule } from './vocabulary/vocabulary.module.js';
 import { VocabularySetEntity } from './vocabulary/vocabulary-set.entity.js';
 import { WordEntity } from './vocabulary/word.entity.js';
 import { PronunciationModule } from './pronunciation/pronunciation.module.js';
+import { PodcastModule } from './podcast/podcast.module.js';
+import { PodcastLessonEntity } from './podcast/podcast-lesson.entity.js';
+import { PodcastSentenceEntity } from './podcast/podcast-sentence.entity.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -27,13 +30,14 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         username: configService.get<string>('DB_USERNAME', 'postgres'),
         password: configService.get<string>('DB_PASSWORD', 'postgrespassword'),
         database: configService.get<string>('DB_NAME', 'speaklive_db'),
-        entities: [VocabularySetEntity, WordEntity],
+        entities: [VocabularySetEntity, WordEntity, PodcastLessonEntity, PodcastSentenceEntity],
         autoLoadEntities: true,
         synchronize: true, // Tự động tạo bảng & sync schema trong DB
       }),
     }),
     VocabularyModule,
     PronunciationModule,
+    PodcastModule,
     // Distributed tracing, auto-correlated logs, request/job metrics, error
     // telemetry, alarms, and more — out of the box. Sign up at https://observe.nestjs.com
     ...(process.env.OBSERVE_APP_KEY && process.env.OBSERVE_APP_SECRET
