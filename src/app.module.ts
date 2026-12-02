@@ -33,6 +33,12 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         entities: [VocabularySetEntity, WordEntity, PodcastLessonEntity, PodcastSentenceEntity],
         autoLoadEntities: true,
         synchronize: true, // Tự động tạo bảng & sync schema trong DB
+        ssl:
+          configService.get<string>('DB_SSL') === 'true' ||
+          configService.get<string>('DB_HOST', '').includes('supabase.com') ||
+          configService.get<string>('NODE_ENV') === 'production'
+            ? { rejectUnauthorized: false }
+            : false,
       }),
     }),
     VocabularyModule,

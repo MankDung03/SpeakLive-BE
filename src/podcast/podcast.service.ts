@@ -18,6 +18,90 @@ export class PodcastService {
     private readonly sentenceRepo: Repository<PodcastSentenceEntity>,
   ) {}
 
+  private getSupabaseStorageConfig() {
+    const url = process.env.SUPABASE_URL?.replace(/\/+$/, '');
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const bucket = process.env.SUPABASE_BUCKET || 'speaklive-uploads';
+    if (!url || !key) return null;
+    return { url, key, bucket };
+  }
+
+  private async uploadStoredFile(
+    folder: 'audio' | 'images',
+    file: { originalname: string; buffer: Buffer; mimetype?: string },
+    ext: string,
+  ): Promise<string> {
+    const fileName = `${randomUUID()}${ext}`;
+    const supabase = this.getSupabaseStorageConfig();
+
+    if (supabase) {
+      const objectPath = `${folder}/${fileName}`;
+      const uploadUrl = `${supabase.url}/storage/v1/object/${supabase.bucket}/${objectPath}`;
+      const res = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          apikey: supabase.key,
+          Authorization: `Bearer ${supabase.key}`,
+          'Content-Type': file.mimetype || 'application/octet-stream',
+          'x-upsert': 'true',
+        },
+        body: new Uint8Array(file.buffer),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new BadRequestException(`Lỗi upload file lên Supabase Storage: ${errText}`);
+      }
+
+      return `${supabase.url}/storage/v1/object/public/${supabase.bucket}/${objectPath}`;
+    }
+
+    const uploadsDir = path.join(process.cwd(), 'uploads', folder);
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(uploadsDir, fileName), file.buffer);
+    return `/uploads/${folder}/${fileName}`;
+  }
+
+  private async deleteStoredFile(fileUrl?: string): Promise<void> {
+    if (!fileUrl) return;
+
+    if (fileUrl.startsWith('/uploads/')) {
+      const localPath = path.join(process.cwd(), fileUrl);
+      if (fs.existsSync(localPath)) {
+        try {
+          fs.unlinkSync(localPath);
+        } catch (e) {
+          console.warn('Lỗi khi xoá file local:', e);
+        }
+      }
+      return;
+    }
+
+    const supabase = this.getSupabaseStorageConfig();
+    const publicPrefix = '/storage/v1/object/public/';
+    const prefixIdx = fileUrl.indexOf(publicPrefix);
+    if (supabase && prefixIdx !== -1) {
+      const remainder = fileUrl.slice(prefixIdx + publicPrefix.length);
+      const slashIdx = remainder.indexOf('/');
+      if (slashIdx === -1) return;
+      const bucket = remainder.slice(0, slashIdx);
+      const objectPath = remainder.slice(slashIdx + 1);
+      try {
+        await fetch(`${supabase.url}/storage/v1/object/${bucket}/${objectPath}`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supabase.key,
+            Authorization: `Bearer ${supabase.key}`,
+          },
+        });
+      } catch (e) {
+        console.warn('Lỗi khi xoá file trên Supabase Storage:', e);
+      }
+    }
+  }
+
   /**
    * Lấy danh sách tất cả các bài podcast
    */
@@ -55,29 +139,9 @@ export class PodcastService {
       throw new NotFoundException(`Không tìm thấy bài podcast với ID: ${id}`);
     }
 
-    // Xoá file audio nếu có
-    if (lesson.audioUrl && lesson.audioUrl.startsWith('/uploads/')) {
-      const audioPath = path.join(process.cwd(), lesson.audioUrl);
-      if (fs.existsSync(audioPath)) {
-        try {
-          fs.unlinkSync(audioPath);
-        } catch (e) {
-          console.warn('Lỗi khi xoá file audio:', e);
-        }
-      }
-    }
-
-    // Xoá file thumbnail nếu có
-    if (lesson.thumbnailUrl && lesson.thumbnailUrl.startsWith('/uploads/')) {
-      const thumbPath = path.join(process.cwd(), lesson.thumbnailUrl);
-      if (fs.existsSync(thumbPath)) {
-        try {
-          fs.unlinkSync(thumbPath);
-        } catch (e) {
-          console.warn('Lỗi khi xoá thumbnail:', e);
-        }
-      }
-    }
+    // Xoá file audio và thumbnail nếu có
+    await this.deleteStoredFile(lesson.audioUrl);
+    await this.deleteStoredFile(lesson.thumbnailUrl);
 
     await this.lessonRepo.remove(lesson);
     return { success: true, message: 'Đã xoá bài học thành công!' };
@@ -205,29 +269,15 @@ ${sentenceListText}`;
       throw new BadRequestException('Vui lòng chọn file transcript (.json từ Whisper)');
     }
 
-    // 1. Lưu file Audio
-    const uploadsAudioDir = path.join(process.cwd(), 'uploads', 'audio');
-    if (!fs.existsSync(uploadsAudioDir)) {
-      fs.mkdirSync(uploadsAudioDir, { recursive: true });
-    }
+    // 1. Lưu file Audio (Supabase Storage nếu đã cấu hình, fallback local uploads/)
     const audioExt = path.extname(audioFile.originalname) || '.mp3';
-    const audioFileName = `${randomUUID()}${audioExt}`;
-    const audioFilePath = path.join(uploadsAudioDir, audioFileName);
-    fs.writeFileSync(audioFilePath, audioFile.buffer);
-    const audioUrl = `/uploads/audio/${audioFileName}`;
+    const audioUrl = await this.uploadStoredFile('audio', audioFile, audioExt);
 
     // 2. Lưu Thumbnail (nếu có)
     let thumbnailUrl = '';
     if (thumbnailFile) {
-      const uploadsImgDir = path.join(process.cwd(), 'uploads', 'images');
-      if (!fs.existsSync(uploadsImgDir)) {
-        fs.mkdirSync(uploadsImgDir, { recursive: true });
-      }
       const imgExt = path.extname(thumbnailFile.originalname) || '.jpg';
-      const imgFileName = `${randomUUID()}${imgExt}`;
-      const imgFilePath = path.join(uploadsImgDir, imgFileName);
-      fs.writeFileSync(imgFilePath, thumbnailFile.buffer);
-      thumbnailUrl = `/uploads/images/${imgFileName}`;
+      thumbnailUrl = await this.uploadStoredFile('images', thumbnailFile, imgExt);
     }
 
     // 3. Đọc và parse Transcript JSON
